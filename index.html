@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Calories">
+<title>Calorie Tracker</title>
+<style>
+:root{--bg:#f4f5f3;--card:#fff;--fg:#16201a;--mute:#66716a;--line:#dde2de;--acc:#1d7a4c}
+@media(prefers-color-scheme:dark){:root{--bg:#101412;--card:#1a201d;--fg:#eef2ef;--mute:#98a39c;--line:#2c3530;--acc:#35a76d}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,sans-serif}
+main{max-width:480px;margin:auto;padding:16px 14px 40px}
+h1{font-size:20px;margin:4px 0 14px}
+h2{font-size:15px;margin:0 0 10px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:12px}
+.big{font-size:32px;font-weight:700}
+.mute{color:var(--mute);font-size:14px}
+.bar{height:8px;background:var(--line);border-radius:9px;overflow:hidden;margin:6px 0 12px}
+.bar i{display:block;height:100%;background:var(--acc);width:0}
+input{width:100%;padding:11px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--fg);font:inherit;margin:4px 0 8px}
+button,.btn{display:block;width:100%;padding:13px;border:0;border-radius:10px;background:var(--acc);color:#fff;font:600 16px system-ui,sans-serif;text-align:center;cursor:pointer}
+button.ghost{background:transparent;color:var(--fg);border:1px solid var(--line);margin-top:8px}
+button.x{width:auto;padding:4px 11px;background:transparent;color:var(--mute);border:1px solid var(--line)}
+.row{display:flex;gap:8px}.row>*{flex:1;min-width:0}
+.item{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 0;border-top:1px solid var(--line)}
+img{width:100%;max-height:220px;object-fit:cover;border-radius:10px;margin:10px 0}
+[hidden]{display:none!important}
+summary{cursor:pointer;font-weight:600}
+</style>
+</head>
+<body>
+<main>
+<h1>Calorie Tracker</h1>
+
+<section class="card">
+  <div><span class="big" id="kcal">0</span> <span class="mute">/ <span id="kgoal"></span> kcal</span></div>
+  <div class="bar"><i id="kbar"></i></div>
+  <div><b id="prot">0</b> <span class="mute">/ <span id="pgoal"></span> g protein</span></div>
+  <div class="bar"><i id="pbar"></i></div>
+</section>
+
+<section class="card">
+  <input id="note" placeholder="Optional hint: e.g. 200g rice, cooked in oil">
+  <label class="btn">📷 Photo of food<input id="photo" type="file" accept="image/*" hidden></label>
+  <button class="ghost" id="manual">Add manually</button>
+  <p class="mute" id="status"></p>
+  <img id="preview" alt="Food photo" hidden>
+  <form id="form" hidden>
+    <label class="mute">Food<input id="name" required></label>
+    <div class="row">
+      <label class="mute">Calories<input id="c" type="number" inputmode="decimal" min="0" step="any" required></label>
+      <label class="mute">Protein (g)<input id="p" type="number" inputmode="decimal" min="0" step="any" required></label>
+    </div>
+    <button>Add to today</button>
+    <button type="button" class="ghost" id="cancel">Cancel</button>
+  </form>
+</section>
+
+<section class="card">
+  <h2>Today</h2>
+  <div id="list"></div>
+</section>
+
+<section class="card">
+  <h2>Last 7 days</h2>
+  <div id="history"></div>
+</section>
+
+<details class="card" id="settings">
+  <summary>Settings</summary>
+  <p class="mute">Get a free key at console.groq.com/keys. It is saved only in this browser.</p>
+  <label class="mute">Groq API key<input id="key" type="password" autocomplete="off"></label>
+  <div class="row">
+    <label class="mute">Calorie goal<input id="kg" type="number" min="1"></label>
+    <label class="mute">Protein goal (g)<input id="pg" type="number" min="1"></label>
+  </div>
+  <label class="mute">Model<input id="model"></label>
+  <button id="save">Save settings</button>
+  <button class="ghost" id="export">Download backup</button>
+</details>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const MODEL = 'qwen/qwen3.8-27b';
+
+function load(k, fallback) {
+  try { return JSON.parse(localStorage.getItem(k)) ?? fallback; } catch { return fallback; }
+}
+function store(k, v) {
+  try { localStorage.setItem(k, JSON.stringify(v)); }
+  catch { alert('Could not save. Check that the browser is not in private mode.'); }
+}
+
+let cfg = { key: '', kg: 2200, pg: 120, model: MODEL, ...load('ct_cfg', {}) };
+let log = load('ct_log', {});
+
+function day(offset = 0) {
+  const d = new Date();
+  d.setDate(d.getDate() - offset);
+  return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(n => String(n).padStart(2, '0')).join('-');
+}
+const sum = (items, f) => Math.round(items.reduce((t, x) => t + x[f], 0));
+
+function row(title, detail, onDelete) {
+  const el = document.createElement('div');
+  el.className = 'item';
+  const text = document.createElement('div');
+  const a = document.createElement('div');
+  const b = document.createElement('div');
+  a.textContent = title;
+  b.textContent = detail;
+  b.className = 'mute';
+  text.append(a, b);
+  el.append(text);
+  if (onDelete) {
+    const x = document.createElement('button');
+    x.className = 'x';
+    x.textContent = '✕';
+    x.setAttribute('aria-label', 'Delete ' + title);
+    x.onclick = onDelete;
+    el.append(x);
+  }
+  return el;
+}
+
+function render() {
+  const today = day(), items = log[today] || [];
+  const k = sum(items, 'c'), p = sum(items, 'p');
+  $('kcal').textContent = k;
+  $('prot').textContent = p;
+  $('kgoal').textContent = cfg.kg;
+  $('pgoal').textContent = cfg.pg;
+  $('kbar').style.width = Math.min(100, k / cfg.kg * 100) + '%';
+  $('pbar').style.width = Math.min(100, p / cfg.pg * 100) + '%';
+
+  $('list').replaceChildren(...items.map((x, i) =>
+    row(x.name, `${Math.round(x.c)} kcal · ${Math.round(x.p)}g protein`, () => {
+      if (!confirm('Delete ' + x.name + '?')) return;
+      log[today].splice(i, 1);
+      store('ct_log', log);
+      render();
+    })));
+  if (!items.length) $('list').textContent = 'Nothing logged yet.';
+
+  $('history').replaceChildren(...[...Array(7).keys()].map(n => day(n)).filter(d => log[d]?.length)
+    .map(d => row(d, `${sum(log[d], 'c')} kcal · ${sum(log[d], 'p')}g protein`)));
+  if (!$('history').children.length) $('history').textContent = 'No history yet.';
+}
+
+function showForm(data = {}) {
+  $('name').value = data.name || '';
+  $('c').value = data.calories ?? '';
+  $('p').value = data.protein ?? '';
+  $('form').hidden = false;
+}
+function reset() {
+  $('form').hidden = true;
+  $('preview').hidden = true;
+  $('status').textContent = '';
+  $('note').value = '';
+}
+
+// Shrink the photo so uploads are fast and stay within API limits
+function shrink(file) {
+  return new Promise((resolve, reject) => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => {
+      const s = Math.min(1, 1024 / Math.max(img.width, img.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(img.width * s);
+      canvas.height = Math.round(img.height * s);
+      canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+      resolve(canvas.toDataURL('image/jpeg', 0.8));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Could not read that image.')); };
+    img.src = url;
+  });
+}
+
+async function estimate(image, note) {
+  const prompt = `Estimate the calories and protein of all the food in this photo, for the whole portion shown. It is likely Lebanese or home-cooked food. ${note ? 'User hint: ' + note : ''}
+Reply only with JSON: {"name": "short description with estimated grams", "calories": number, "protein": number}. If there is no food, reply {"error": "No food found"}.`;
+  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer ' + cfg.key, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model: cfg.model,
+      messages: [{ role: 'user', content: [
+        { type: 'text', text: prompt },
+        { type: 'image_url', image_url: { url: image } }
+      ] }],
+      response_format: { type: 'json_object' },
+      reasoning_effort: 'none',
+      temperature: 0.2,
+      max_completion_tokens: 512
+    })
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (res.status === 401) throw new Error('Wrong API key. Check Settings.');
+    if (res.status === 429) throw new Error('Free limit reached. Try again in a minute.');
+    throw new Error(body.error?.message || 'Request failed (' + res.status + ')');
+  }
+  const out = JSON.parse(body.choices[0].message.content);
+  if (out.error) throw new Error(out.error);
+  return { name: String(out.name || 'Food'), calories: Number(out.calories) || 0, protein: Number(out.protein) || 0 };
+}
+
+$('photo').onchange = async e => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  if (!cfg.key) {
+    $('settings').open = true;
+    $('status').textContent = 'Add your Groq API key in Settings first.';
+    return;
+  }
+  $('form').hidden = true;
+  $('photo').disabled = true;
+  $('status').textContent = 'Analyzing…';
+  try {
+    const image = await shrink(file);
+    $('preview').src = image;
+    $('preview').hidden = false;
+    showForm(await estimate(image, $('note').value.trim()));
+    $('status').textContent = 'Estimate only. Fix anything that looks off, then add.';
+  } catch (err) {
+    $('status').textContent = err.message + ' You can add it manually.';
+  } finally {
+    $('photo').disabled = false;
+  }
+};
+
+$('manual').onclick = () => { reset(); showForm(); };
+$('cancel').onclick = reset;
+$('form').onsubmit = e => {
+  e.preventDefault();
+  (log[day()] ||= []).push({ name: $('name').value.trim(), c: Number($('c').value), p: Number($('p').value) });
+  store('ct_log', log);
+  reset();
+  render();
+};
+
+$('key').value = cfg.key;
+$('kg').value = cfg.kg;
+$('pg').value = cfg.pg;
+$('model').value = cfg.model;
+$('save').onclick = () => {
+  cfg = {
+    key: $('key').value.trim(),
+    kg: Number($('kg').value) || 2200,
+    pg: Number($('pg').value) || 120,
+    model: $('model').value.trim() || MODEL
+  };
+  store('ct_cfg', cfg);
+  $('settings').open = false;
+  $('status').textContent = 'Saved.';
+  render();
+};
+$('export').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(log, null, 2)], { type: 'application/json' }));
+  a.download = 'calories-' + day() + '.json';
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
+
+document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
+if (!cfg.key) $('settings').open = true;
+render();
+</script>
+</body>
+</html>
